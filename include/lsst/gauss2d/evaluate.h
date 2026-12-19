@@ -677,7 +677,6 @@ public:
      * @brief Construct a GaussianEvaluator, inferring outputs from inputs.
      *
      * @param gaussians N x 6 matrix of Gaussian parameters [cen_x, cen_y, flux, sigma_x, sigma_y, rho]
-     * @param coordsys Coordinate system for all images.
      * @param data 2D input Data matrix.
      * @param sigma_inv 2D inverse sigma (sqrt variance) map of the same size as data.
      * @param output 2D output matrix of the same size as ImageD.

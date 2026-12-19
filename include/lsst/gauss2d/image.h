@@ -63,6 +63,7 @@ class Image;
  * @tparam C2 The class of the second Image.
  * @param img1 The first image.
  * @param img2 The second image.
+ * @param compare_coordsys Whether the coordinate systems must also be equivalent.
  * @param msg A string to append error messages to, if not null.
  * @return true If images are compatible.
  **/
