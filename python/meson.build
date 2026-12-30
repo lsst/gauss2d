@@ -5,6 +5,8 @@ project(
     version : files('VERSION'),
 )
 
+# The results should not depend on whether the processor has fused operations
+add_project_arguments('-ffp-contract=off', language : 'cpp')
 add_project_arguments('-DVERSION=@0@'.format(meson.project_version()), language : 'cpp')
 
 eups = find_program('eups', required: false)

@@ -6,6 +6,9 @@ project(
   default_options : ['cpp_std=c++20',],
 )
 
+# The results should not depend on whether the processor has fused operations
+add_project_arguments('-ffp-contract=off', language : 'cpp')
+
 eups = find_program('eups', required: false)
 use_eups = eups.found()
 if use_eups
