@@ -1104,7 +1104,8 @@ private:
         double loglike = 0;
         double model = 0;
         double data_pix = 0;
-        double sigma_inv_pix = 0;
+        // The Jacobian is not weighted if there are no data
+        double sigma_inv_pix = 1;
         double chi_pix = 0;
         detail::ValuesGauss gradients = {0, 0, 0, 0, 0, 0};
         // TODO: Consider a version with cached xy, although it doubles memory usage
@@ -1123,7 +1124,7 @@ private:
                         output_jac_ref[_grad_param_idx[k]].set_value_unchecked(j, i, 0);
                     }
                 }
-                if constexpr (getlikelihood || (gradient_type == GradientType::jacobian)) {
+                if constexpr (getlikelihood) {
                     data_pix = data_ref.get_value_unchecked(j, i);
                     sigma_inv_pix
                             = sigma_inv_ref.get_value_unchecked(j * _is_sigma_image, i * _is_sigma_image);

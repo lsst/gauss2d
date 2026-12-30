@@ -260,3 +260,33 @@ TEST_CASE("Evaluator background") {
                               nullptr, nullptr, background_large),
                     std::runtime_error);
 }
+
+TEST_CASE("Evaluator Jacobian without data") {
+    const size_t n_rows = 5, n_cols = 4;
+    auto gaussians = make_gaussians(2.0);
+    auto data = std::make_shared<Image>(n_rows, n_cols);
+    auto sigma_inv = std::make_shared<Image>(n_rows, n_cols);
+    sigma_inv->fill(1.0);
+
+    std::vector<std::shared_ptr<ImageArray>> jacobians;
+    for (size_t i = 0; i < 2; ++i) {
+        ImageArray::Data images;
+        for (size_t p = 0; p < g2d::N_PARAMS_GAUSS2D; ++p) {
+            images.push_back(std::make_shared<Image>(n_rows, n_cols));
+        }
+        jacobians.push_back(std::make_shared<ImageArray>(&images));
+    }
+    Evaluator(gaussians, data, sigma_inv, nullptr, nullptr, jacobians[0]).loglike_pixel();
+    Evaluator(gaussians, nullptr, nullptr, nullptr, nullptr, jacobians[1]).loglike_pixel();
+    for (size_t p = 0; p < g2d::N_PARAMS_GAUSS2D; ++p) {
+        double sum = 0;
+        for (size_t row = 0; row < n_rows; ++row) {
+            for (size_t col = 0; col < n_cols; ++col) {
+                const double value = jacobians[0]->at(p).get_value(row, col);
+                CHECK_EQ(jacobians[1]->at(p).get_value(row, col), value);
+                sum += std::abs(value);
+            }
+        }
+        CHECK_GT(sum, 0);
+    }
+}
