@@ -67,7 +67,7 @@ const Ellipse& Gaussian::get_ellipse_const() const { return *_ellipse; }
 const GaussianIntegral& Gaussian::get_integral_const() const { return *_integral; }
 
 void Gaussian::set_const_normal(double const_normal) {
-    _integral->set_value(get_const_normal() * 2 * _ellipse->get_area());
+    _integral->set_value(const_normal * 2 * _ellipse->get_area());
 }
 void Gaussian::set_integral_value(double integral) { _integral->set_value(integral); }
 
@@ -227,7 +227,7 @@ std::unique_ptr<Gaussian> ConvolvedGaussian::make_convolution() const {
             _source->get_centroid_const().make_convolution(_kernel->get_centroid_const()),
             _source->get_ellipse_const().make_convolution(_kernel->get_ellipse_const()),
             std::make_shared<GaussianIntegralValue>(_source->get_integral_value()
-                                                    + _kernel->get_integral_value()));
+                                                    * _kernel->get_integral_value()));
 }
 
 std::string ConvolvedGaussian::repr(bool name_keywords, std::string_view namespace_separator) const {
