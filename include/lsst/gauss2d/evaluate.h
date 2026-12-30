@@ -722,8 +722,8 @@ public:
               _do_extra(
                       extra_param_map != nullptr && extra_param_factor != nullptr
                       && (_gradienttype == GradientType::loglike || _gradienttype == GradientType::jacobian)),
-              _backgroundtype(background != nullptr ? (_background->size() == 1 ? BackgroundType::constant
-                                                                                : BackgroundType::none)
+              _backgroundtype(background != nullptr ? (background->size() == 1 ? BackgroundType::constant
+                                                                               : BackgroundType::none)
                                                     : BackgroundType::none),
               _get_likelihood((data != nullptr) && (sigma_inv != nullptr)),
               _data(data),
@@ -757,6 +757,7 @@ public:
               _grad_extra(_do_extra ? std::make_unique<detail::GradientsExtra<T, Data, Indices>>(
                                               *extra_param_map, *extra_param_factor, _grads, _n_gaussians)
                                     : nullptr),
+              _background(background),
               _grad_param_idx(_grad_param_map == nullptr ? std::vector<size_t>{} : _get_grad_param_idx()),
               _n_cols(_data == nullptr ? (_output == nullptr ? (_gradienttype == GradientType::jacobian
                                                                         ? (*_grads)[0].get_n_cols()

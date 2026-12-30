@@ -216,3 +216,47 @@ TEST_CASE("Evaluator") {
     }
     CHECK_EQ(errormsg, "");
 }
+
+std::shared_ptr<const g2d::ConvolvedGaussians> make_gaussians(double integral) {
+    return std::make_shared<const g2d::ConvolvedGaussians>(
+            g2d::ConvolvedGaussians::Data{std::make_shared<g2d::ConvolvedGaussian>(
+                    std::make_shared<const g2d::Gaussian>(
+                            std::make_shared<g2d::Centroid>(2.2, 2.6),
+                            std::make_shared<g2d::Ellipse>(1.5, 1.2, 0.2),
+                            std::make_shared<g2d::GaussianIntegralValue>(integral)),
+                    std::make_shared<const g2d::Gaussian>(std::make_shared<g2d::Centroid>(0, 0),
+                                                          std::make_shared<g2d::Ellipse>(1, 1, 0)))});
+}
+
+TEST_CASE("Evaluator background") {
+    const size_t n_rows = 5, n_cols = 4;
+    const double level = 3.0;
+    auto gaussians = make_gaussians(2.0);
+    auto background = std::make_shared<Image>(1, 1);
+    background->fill(level);
+
+    auto image = std::make_shared<Image>(n_rows, n_cols);
+    Evaluator(gaussians, nullptr, nullptr, image).loglike_pixel();
+    auto image_background = std::make_shared<Image>(n_rows, n_cols);
+    Evaluator(gaussians, nullptr, nullptr, image_background, nullptr, nullptr, nullptr, nullptr, nullptr,
+              nullptr, background)
+            .loglike_pixel();
+    for (size_t row = 0; row < n_rows; ++row) {
+        for (size_t col = 0; col < n_cols; ++col) {
+            CHECK_EQ(image_background->get_value(row, col),
+                     doctest::Approx(image->get_value(row, col) + level));
+        }
+    }
+
+    // The residuals of the image without a background are all equal to its level
+    auto sigma_inv = std::make_shared<Image>(n_rows, n_cols);
+    sigma_inv->fill(1.0);
+    Evaluator evaluator(gaussians, image, sigma_inv, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                        nullptr, background);
+    CHECK_EQ(evaluator.loglike_pixel(), doctest::Approx(-level * level * n_rows * n_cols / 2));
+
+    auto background_large = std::make_shared<Image>(n_rows, n_cols);
+    CHECK_THROWS_AS(Evaluator(gaussians, image, sigma_inv, nullptr, nullptr, nullptr, nullptr, nullptr,
+                              nullptr, nullptr, background_large),
+                    std::runtime_error);
+}
