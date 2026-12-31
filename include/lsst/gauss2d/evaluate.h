@@ -25,6 +25,7 @@
 #ifndef LSST_GAUSS2D_EVALUATE_H
 #define LSST_GAUSS2D_EVALUATE_H
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -361,18 +362,6 @@ public:
 
     inline void add_index_to_set(size_t g, std::set<size_t>& set) { set.insert(_param_map.get_value(g, 1)); }
 
-    inline void add(size_t g, size_t dim1, size_t dim2, const ValuesGauss& gradients) {
-        // Reset g_check to zero once g rolls back to zero itself
-        _g_check *= (g != 0);
-        const bool to_add = g == _param_map.get_value(_g_check, 0);
-        const auto idx = _param_map.get_value(g, 1);
-        double value = gradients.L * _param_factor.get_value(g, 0)
-                       + gradients.sigma_x * _param_factor.get_value(g, 1)
-                       + gradients.sigma_y * _param_factor.get_value(g, 2);
-        (*_output)[idx].add_value_unchecked(dim1, dim2, value);
-        _g_check += to_add;
-    }
-
     std::string repr(bool name_keywords = false,
                      std::string_view namespace_separator = Object::CC_NAMESPACE_SEPARATOR) const override {
         bool is_kw = name_keywords;
@@ -400,7 +389,6 @@ private:
     const Image<idx_type, Indices>& _param_map;
     const Image<t, Data>& _param_factor;
     std::shared_ptr<ImageArray<t, Data>> _output;
-    size_t _g_check = 0;
 };
 
 template <class Data>
@@ -588,40 +576,18 @@ inline void gaussians_pixel_add_like_grad(
     }
 }
 
-template <typename T, class Data, class Indices, GradientType gradient_type, bool do_extra>
-inline T gaussian_pixel_add_all(size_t g, size_t j, size_t i, double weight, double sigma_inv,
-                                const TermsPixelVec& terms_pixel_vec, ImageArray<T, Data>& output_jac_ref,
-                                const Image<idx_type, Indices>& grad_param_map,
-                                const Image<T, Data>& grad_param_factor, std::vector<Weights>& gradweights,
-                                const TermsGradientVec& terms_grad_vec, ValuesGauss& gradients,
-                                GradientsExtra<T, Data, Indices>* grad_extra) {
+// Computes the value of one Gaussian in a pixel, and stores the terms that gaussians_pixel_add_like_grad needs
+inline double gaussian_pixel_get_weights(size_t g, size_t j, double weight, const TermsPixelVec& terms_pixel_vec,
+                                         std::vector<Weights>& gradweights) {
     const TermsPixel& terms_pixel = terms_pixel_vec[g];
     const double xy_norm = terms_pixel.xmc * (*terms_pixel.ymc_weighted)[j];
     const double value_unweight
             = terms_pixel.weight * exp(-(terms_pixel.xmc_sq_norm + (*terms_pixel.yy_weighted)[j] - xy_norm));
     const double value = weight * value_unweight;
-    // Computes dmodel/dx for x in [cen_x, cen_y, flux, sigma_x, sigma_y, rho]
-    if constexpr (gradient_type == GradientType::loglike) {
-        Weights& output = gradweights[g];
-        output[0] = value;
-        output[1] = value_unweight;
-        output[2] = xy_norm;
-    } else if constexpr (gradient_type == GradientType::jacobian) {
-        gaussian_pixel_get_jacobian_from_terms(gradients, j, terms_pixel, terms_grad_vec[g],
-                                               sigma_inv * value, sigma_inv * value_unweight, xy_norm);
-        gaussian_pixel_add_values<T>(
-                output_jac_ref[grad_param_map.get_value_unchecked(g, 0)]._get_value_unchecked(j, i),
-                output_jac_ref[grad_param_map.get_value_unchecked(g, 1)]._get_value_unchecked(j, i),
-                output_jac_ref[grad_param_map.get_value_unchecked(g, 2)]._get_value_unchecked(j, i),
-                output_jac_ref[grad_param_map.get_value_unchecked(g, 3)]._get_value_unchecked(j, i),
-                output_jac_ref[grad_param_map.get_value_unchecked(g, 4)]._get_value_unchecked(j, i),
-                output_jac_ref[grad_param_map.get_value_unchecked(g, 5)]._get_value_unchecked(j, i),
-                gradients, grad_param_factor.get_value_unchecked(g, 0),
-                grad_param_factor.get_value_unchecked(g, 1), grad_param_factor.get_value_unchecked(g, 2),
-                grad_param_factor.get_value_unchecked(g, 3), grad_param_factor.get_value_unchecked(g, 4),
-                grad_param_factor.get_value_unchecked(g, 5));
-        if constexpr (do_extra) grad_extra->add(g, j, i, gradients);
-    }
+    Weights& output = gradweights[g];
+    output[0] = value;
+    output[1] = value_unweight;
+    output[2] = xy_norm;
     return value;
 }
 
@@ -722,8 +688,8 @@ public:
               _do_extra(
                       extra_param_map != nullptr && extra_param_factor != nullptr
                       && (_gradienttype == GradientType::loglike || _gradienttype == GradientType::jacobian)),
-              _backgroundtype(background != nullptr ? (_background->size() == 1 ? BackgroundType::constant
-                                                                                : BackgroundType::none)
+              _backgroundtype(background != nullptr ? (background->size() == 1 ? BackgroundType::constant
+                                                                               : BackgroundType::none)
                                                     : BackgroundType::none),
               _get_likelihood((data != nullptr) && (sigma_inv != nullptr)),
               _data(data),
@@ -757,6 +723,7 @@ public:
               _grad_extra(_do_extra ? std::make_unique<detail::GradientsExtra<T, Data, Indices>>(
                                               *extra_param_map, *extra_param_factor, _grads, _n_gaussians)
                                     : nullptr),
+              _background(background),
               _grad_param_idx(_grad_param_map == nullptr ? std::vector<size_t>{} : _get_grad_param_idx()),
               _n_cols(_data == nullptr ? (_output == nullptr ? (_gradienttype == GradientType::jacobian
                                                                         ? (*_grads)[0].get_n_cols()
@@ -1012,6 +979,168 @@ private:
         return grad_param_idx;
     }
 
+    /**
+     * Evaluate the model and optionally the likelihood, the residuals, and the Jacobian, row by row.
+     *
+     * The innermost loops run over the columns of one row, without branches or calls other than exp, so that
+     * the compiler can use vector instructions.
+     *
+     * @param background_flat The value of the background.
+     * @param terms_pixel The terms for each Gaussian, with xmc at the center of the first column.
+     * @param terms_grad The terms for the derivatives of each Gaussian. Only used for the Jacobian.
+     * @param weights_conv The integral of each convolved Gaussian.
+     * @param bin_x The size of a pixel along a row.
+     * @return The log likelihood, or zero if there are no data.
+     */
+    template <OutputType output_type, bool getlikelihood, bool do_residual, bool do_jacobian, bool do_extra>
+    double _evaluate_rows(const double background_flat, const detail::TermsPixelVec& terms_pixel,
+                          const detail::TermsGradientVec& terms_grad, const std::vector<double>& weights_conv,
+                          const double bin_x) {
+        const size_t n_gaussians = _gaussians.size();
+        const size_t n_cols = _n_cols;
+
+        // The offset from the centroid and its products with the weights are the same for all rows
+        std::vector<double> x_all(n_gaussians * n_cols), x_weighted_all(n_gaussians * n_cols),
+                xx_weighted_all(n_gaussians * n_cols), x_xy_all(do_jacobian ? n_gaussians * n_cols : 0);
+        for (size_t g = 0; g < n_gaussians; ++g) {
+            double x = terms_pixel[g].xmc;
+            for (size_t i = g * n_cols; i < (g + 1) * n_cols; ++i) {
+                x_all[i] = x;
+                x_weighted_all[i] = x * terms_pixel[g].weight_xx;
+                xx_weighted_all[i] = x_weighted_all[i] * x;
+                if constexpr (do_jacobian) x_xy_all[i] = x * terms_grad[g].xy_weight;
+                x += bin_x;
+            }
+        }
+
+        std::vector<double> model_row(n_cols), value_row(n_cols);
+        // The Jacobian is not weighted if there are no data
+        std::vector<double> sigma_inv_row(n_cols, 1.);
+        std::vector<double> chi(getlikelihood ? _size : 0);
+        // The derivatives by the parameters of one Gaussian, ordered as in ValuesGauss
+        std::vector<double> derivs_row(do_jacobian ? N_PARAMS_GAUSS2D * n_cols : 0);
+        // The row of each image of the Jacobian, for the indices in _grad_param_idx
+        const size_t n_jacobians = do_jacobian ? _grad_param_idx.size() : 0;
+        std::vector<T> jacobian_rows(n_jacobians * n_cols);
+        std::vector<size_t> offset_jacobian(do_jacobian ? _grad_param_idx.back() + 1 : 0);
+        for (size_t k = 0; k < n_jacobians; ++k) offset_jacobian[_grad_param_idx[k]] = k * n_cols;
+
+        for (size_t row = 0; row < _n_rows; ++row) {
+            std::fill(model_row.begin(), model_row.end(), background_flat);
+            std::fill(jacobian_rows.begin(), jacobian_rows.end(), T(0));
+            if constexpr (getlikelihood) {
+                for (size_t i = 0; i < n_cols; ++i) {
+                    sigma_inv_row[i]
+                            = _sigma_inv->get_value_unchecked(row * _is_sigma_image, i * _is_sigma_image);
+                }
+            }
+            for (size_t g = 0; g < n_gaussians; ++g) {
+                const auto& terms = terms_pixel[g];
+                const double weight = terms.weight;
+                const double weight_conv = weights_conv[g];
+                const double y_weighted = (*terms.ymc_weighted)[row];
+                const double yy_weighted = (*terms.yy_weighted)[row];
+                const double* const __restrict__ x = &x_all[g * n_cols];
+                const double* const __restrict__ xx_weighted = &xx_weighted_all[g * n_cols];
+                double* const __restrict__ value = value_row.data();
+                double* const __restrict__ model = model_row.data();
+                for (size_t i = 0; i < n_cols; ++i) {
+                    value[i] = -(xx_weighted[i] + yy_weighted - x[i] * y_weighted);
+                }
+                for (size_t i = 0; i < n_cols; ++i) value[i] = weight * exp(value[i]);
+                for (size_t i = 0; i < n_cols; ++i) model[i] += weight_conv * value[i];
+
+                if constexpr (do_jacobian) {
+                    const auto& tg = terms_grad[g];
+                    const double y = (*tg.ymc)[row];
+                    // Copies, since the compiler can not know that the loop does not change the originals
+                    const double weight_kernel = terms.weight_kernel, yy_weight = tg.yy_weight;
+                    const double rho_factor = tg.rho_factor, rho_xy_factor = tg.rho_xy_factor;
+                    const double sig_x_inv = tg.sig_x_inv, sig_y_inv = tg.sig_y_inv;
+                    const double dsig_x = tg.sig_x_src_div_conv, dsig_y = tg.sig_y_src_div_conv;
+                    const double drho_dsig_x = tg.drho_c_dsig_x_src, drho_dsig_y = tg.drho_c_dsig_y_src;
+                    const double drho_drho = tg.drho_c_drho_s;
+                    const double* const __restrict__ x_weighted = &x_weighted_all[g * n_cols];
+                    const double* const __restrict__ x_xy = &x_xy_all[g * n_cols];
+                    const double* const __restrict__ sigma_inv = sigma_inv_row.data();
+                    double* const __restrict__ derivs = derivs_row.data();
+                    // See gaussian_pixel_get_jacobian for the same terms for a single pixel
+                    for (size_t i = 0; i < n_cols; ++i) {
+                        const double xy_norm = x[i] * y_weighted;
+                        const double one_p_xy = 1. + xy_norm;
+                        const double m = sigma_inv[i] * (weight_conv * value[i]);
+                        const double dfdrho_c
+                                = m
+                                  * (rho_factor * (1 - 2 * (xx_weighted[i] + yy_weighted - xy_norm))
+                                     + x[i] * y * rho_xy_factor);
+                        derivs[i] = m * (2 * x_weighted[i] - y_weighted);
+                        derivs[n_cols + i] = m * (2 * y * yy_weight - x_xy[i]);
+                        derivs[2 * n_cols + i] = sigma_inv[i] * value[i] * weight_kernel;
+                        derivs[3 * n_cols + i] = dfdrho_c * drho_dsig_x
+                                                 + dsig_x * (m * sig_x_inv * (2 * xx_weighted[i] - one_p_xy));
+                        derivs[4 * n_cols + i] = dfdrho_c * drho_dsig_y
+                                                 + dsig_y * (m * sig_y_inv * (2 * yy_weighted - one_p_xy));
+                        derivs[5 * n_cols + i] = dfdrho_c * drho_drho;
+                    }
+                    for (size_t p = 0; p < N_PARAMS_GAUSS2D; ++p) {
+                        const T factor = _grad_param_factor->get_value_unchecked(g, p);
+                        const double* const __restrict__ deriv = &derivs[p * n_cols];
+                        T* const __restrict__ jacobian
+                                = &jacobian_rows[offset_jacobian[_grad_param_map->get_value_unchecked(g, p)]];
+                        for (size_t i = 0; i < n_cols; ++i) jacobian[i] += factor * deriv[i];
+                    }
+                    if constexpr (do_extra) {
+                        const T factor_L = _extra_param_factor->get_value_unchecked(g, 0);
+                        const T factor_sig_x = _extra_param_factor->get_value_unchecked(g, 1);
+                        const T factor_sig_y = _extra_param_factor->get_value_unchecked(g, 2);
+                        T* const __restrict__ jacobian
+                                = &jacobian_rows[offset_jacobian[_extra_param_map->get_value_unchecked(g, 1)]];
+                        for (size_t i = 0; i < n_cols; ++i) {
+                            const double deriv = derivs[2 * n_cols + i] * factor_L
+                                                 + derivs[3 * n_cols + i] * factor_sig_x
+                                                 + derivs[4 * n_cols + i] * factor_sig_y;
+                            jacobian[i] += deriv;
+                        }
+                    }
+                }
+            }
+            if constexpr (getlikelihood) {
+                // This comes before the output, which can be the same image as the data
+                double* const chi_row = &chi[row * n_cols];
+                for (size_t i = 0; i < n_cols; ++i) {
+                    chi_row[i] = (_data->get_value_unchecked(row, i) - model_row[i]) * sigma_inv_row[i];
+                }
+            }
+            if constexpr (output_type == OutputType::overwrite) {
+                for (size_t i = 0; i < n_cols; ++i) _output->set_value_unchecked(row, i, model_row[i]);
+            } else if constexpr (output_type == OutputType::add) {
+                for (size_t i = 0; i < n_cols; ++i) _output->add_value_unchecked(row, i, model_row[i]);
+            }
+            if constexpr (do_residual) {
+                for (size_t i = 0; i < n_cols; ++i) {
+                    _residual->set_value_unchecked(row, i, getlikelihood ? chi[row * n_cols + i] : 0);
+                }
+            }
+            for (size_t k = 0; k < n_jacobians; ++k) {
+                auto& image = (*_grads)[_grad_param_idx[k]];
+                const T* const jacobian = &jacobian_rows[k * n_cols];
+                for (size_t i = 0; i < n_cols; ++i) image.set_value_unchecked(row, i, jacobian[i]);
+            }
+        }
+
+        // The additions are in the same order as in the evaluation of the gradient of the likelihood
+        double loglike = 0;
+        if constexpr (getlikelihood) {
+            for (size_t i = 0; i < n_cols; ++i) {
+                for (size_t row = 0; row < _n_rows; ++row) {
+                    const double chi_pix = chi[row * n_cols + i];
+                    loglike -= chi_pix * chi_pix / 2.;
+                }
+            }
+        }
+        return loglike;
+    }
+
     // Compute Gaussian mixtures with the option to write output and/or evaluate the log likelihood
     // TODO: Reconsider whether there's a better way to do this
     // The template arguments ensure that there is no performance penalty to any of the versions of this
@@ -1028,18 +1157,6 @@ private:
             background_flat += _background->get_value_unchecked(0, 0);
         }
         const size_t n_gaussians = _gaussians.size();
-        auto data_null = Data{0, 0};
-        auto array_null = ImageArray<T, Data>{nullptr};
-
-        // TODO: Return to this>IMAGE_NULL(), etc. when DM-45445 is fixed
-        DataT * output_grad = is_loglike ? &(_grads->at(0)) : nullptr;
-        ImageArrayT& output_jac_ref = gradient_type == GradientType::jacobian ? (*_grads) : array_null;
-        size_t grad_param_idx_size = _grad_param_idx.size();
-
-        DataT& outputref = writeoutput ? (*_output) : data_null;
-        DataT& residual_ref = do_residual ? (*_residual) : data_null;
-        const IndicesT& grad_param_map_ref = do_gradient ? (*_grad_param_map) : INDICES_NULL_CONST();
-        const DataT& grad_param_factor_ref = do_gradient ? (*_grad_param_factor) : IMAGE_NULL_CONST();
 
         if (writeoutput) {
             if (_n_cols != _output->get_n_cols() || _n_rows != _output->get_n_rows()) {
@@ -1061,11 +1178,9 @@ private:
         // These are to store pre-computed values for gradients and are unused otherwise
         const size_t ngaussgrad = n_gaussians * (do_gradient);
         detail::TermsGradientVec terms_grad(ngaussgrad);
-        std::vector<detail::Weights> weights_grad(n_gaussians * (gradient_type == GradientType::loglike));
+        std::vector<detail::Weights> weights_grad(n_gaussians * is_loglike);
 
         std::vector<double> weights_conv(n_gaussians);
-
-        auto* grad_extra_ptr = do_extra ? _grad_extra.get() : nullptr;
 
         for (size_t g = 0; g < n_gaussians; ++g) {
             const auto& src = _gaussians[g].get_source();
@@ -1098,66 +1213,64 @@ private:
                                          + cov_psf.str() + " due to: " + err.what());
             }
         }
-        const DataT& data_ref = getlikelihood ? *_data : IMAGE_NULL_CONST();
-        const DataT& sigma_inv_ref = getlikelihood ? *_sigma_inv : IMAGE_NULL_CONST();
-        double loglike = 0;
-        double model = 0;
-        double data_pix = 0;
-        double sigma_inv_pix = 0;
-        double chi_pix = 0;
-        detail::ValuesGauss gradients = {0, 0, 0, 0, 0, 0};
-        // TODO: Consider a version with cached xy, although it doubles memory usage
-        for (unsigned int i = 0; i < _n_cols; i++) {
-            for (size_t g = 0; g < n_gaussians; ++g) {
-                terms_pixel[g].xmc_weighted = terms_pixel[g].xmc * terms_pixel[g].weight_xx;
-                terms_pixel[g].xmc_sq_norm = terms_pixel[g].xmc_weighted * terms_pixel[g].xmc;
-                if constexpr (gradient_type != GradientType::none) {
+        if constexpr (!is_loglike) {
+            return _evaluate_rows<output_type, getlikelihood, do_residual,
+                                  gradient_type == GradientType::jacobian, do_extra>(
+                    background_flat, terms_pixel, terms_grad, weights_conv, bin_x);
+        } else {
+            auto data_null = Data{0, 0};
+
+            // TODO: Return to this>IMAGE_NULL(), etc. when DM-45445 is fixed
+            DataT* output_grad = &(_grads->at(0));
+
+            DataT& outputref = writeoutput ? (*_output) : data_null;
+            DataT& residual_ref = do_residual ? (*_residual) : data_null;
+            const IndicesT& grad_param_map_ref = *_grad_param_map;
+            const DataT& grad_param_factor_ref = *_grad_param_factor;
+            const DataT& data_ref = getlikelihood ? *_data : IMAGE_NULL_CONST();
+            const DataT& sigma_inv_ref = getlikelihood ? *_sigma_inv : IMAGE_NULL_CONST();
+            double loglike = 0;
+            double model = 0;
+            double data_pix = 0;
+            double sigma_inv_pix = 0;
+            double chi_pix = 0;
+            detail::ValuesGauss gradients = {0, 0, 0, 0, 0, 0};
+            // TODO: Consider a version with cached xy, although it doubles memory usage
+            for (unsigned int i = 0; i < _n_cols; i++) {
+                for (size_t g = 0; g < n_gaussians; ++g) {
+                    terms_pixel[g].xmc_weighted = terms_pixel[g].xmc * terms_pixel[g].weight_xx;
+                    terms_pixel[g].xmc_sq_norm = terms_pixel[g].xmc_weighted * terms_pixel[g].xmc;
                     terms_grad[g].xmc_t_xy_weight = terms_pixel[g].xmc * terms_grad[g].xy_weight;
                 }
-            }
-            for (unsigned int j = 0; j < _n_rows; j++) {
-                model = background_flat;
-                if constexpr (gradient_type == GradientType::jacobian) {
-                    for (size_t k = 0; k < grad_param_idx_size; ++k) {
-                        output_jac_ref[_grad_param_idx[k]].set_value_unchecked(j, i, 0);
+                for (unsigned int j = 0; j < _n_rows; j++) {
+                    model = background_flat;
+                    if constexpr (getlikelihood) {
+                        data_pix = data_ref.get_value_unchecked(j, i);
+                        sigma_inv_pix
+                                = sigma_inv_ref.get_value_unchecked(j * _is_sigma_image, i * _is_sigma_image);
                     }
-                }
-                if constexpr (getlikelihood || (gradient_type == GradientType::jacobian)) {
-                    data_pix = data_ref.get_value_unchecked(j, i);
-                    sigma_inv_pix
-                            = sigma_inv_ref.get_value_unchecked(j * _is_sigma_image, i * _is_sigma_image);
-                }
-                for (size_t g = 0; g < n_gaussians; ++g) {
-                    model += detail::gaussian_pixel_add_all<T, Data, Indices, gradient_type, do_extra>(
-                            g, j, i, weights_conv[g], sigma_inv_pix, terms_pixel, output_jac_ref,
-                            grad_param_map_ref, grad_param_factor_ref, weights_grad, terms_grad, gradients,
-                            grad_extra_ptr);
-                }
-                if constexpr (output_type == OutputType::overwrite) {
-                    outputref.set_value_unchecked(j, i, model);
-                } else if constexpr (output_type == OutputType::add) {
-                    outputref.add_value_unchecked(j, i, model);
-                }
-                if constexpr (getlikelihood) {
-                    static_assert(getlikelihood);
-                    if constexpr ((gradient_type == GradientType::none)
-                                  || (gradient_type == GradientType::jacobian)) {
-                        chi_pix = (data_pix - model) * sigma_inv_pix;
-                        loglike -= chi_pix * chi_pix / 2.;
+                    for (size_t g = 0; g < n_gaussians; ++g) {
+                        model += detail::gaussian_pixel_get_weights(g, j, weights_conv[g], terms_pixel,
+                                                                    weights_grad);
                     }
-                    // gaussians_pixel_add_like_grad adds to the loglike to avoid redundant calculations
-                    else if constexpr (gradient_type == GradientType::loglike) {
+                    if constexpr (output_type == OutputType::overwrite) {
+                        outputref.set_value_unchecked(j, i, model);
+                    } else if constexpr (output_type == OutputType::add) {
+                        outputref.add_value_unchecked(j, i, model);
+                    }
+                    if constexpr (getlikelihood) {
+                        // gaussians_pixel_add_like_grad adds to the loglike to avoid redundant calculations
                         detail::gaussians_pixel_add_like_grad<T, Data, Indices, do_extra>(
                                 output_grad, grad_param_map_ref, grad_param_factor_ref, n_gaussians,
                                 weights_grad, chi_pix, loglike, model, data_pix, sigma_inv_pix, j, i,
                                 terms_pixel, terms_grad, gradients, _extra_param_map, _extra_param_factor);
                     }
+                    if constexpr (do_residual) residual_ref.set_value_unchecked(j, i, chi_pix);
                 }
-                if constexpr (do_residual) residual_ref.set_value_unchecked(j, i, chi_pix);
+                for (size_t g = 0; g < n_gaussians; ++g) terms_pixel[g].xmc += bin_x;
             }
-            for (size_t g = 0; g < n_gaussians; ++g) terms_pixel[g].xmc += bin_x;
+            return loglike;
         }
-        return loglike;
     }
 
     // See loglike_gaussians_pixel for docs. This is just for explicit template instantiation.

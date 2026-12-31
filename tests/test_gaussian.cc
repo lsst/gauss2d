@@ -46,6 +46,13 @@ TEST_CASE("Gaussian") {
     CHECK_EQ(g2->get_centroid().get_x(), 0.5);
     CHECK_EQ(g2->get_centroid().get_y(), 0.5);
     CHECK_NE(g1, *g2);
+
+    auto g3 = g2d::Gaussian(nullptr, std::make_shared<g2d::Ellipse>(2, 3, 0.1),
+                            std::make_shared<g2d::GaussianIntegralValue>(5));
+    const double ratio = g3.get_integral_value() / g3.get_const_normal();
+    g3.set_const_normal(1.0);
+    CHECK_EQ(g3.get_const_normal(), doctest::Approx(1.0));
+    CHECK_EQ(g3.get_integral_value(), doctest::Approx(ratio));
 }
 
 TEST_CASE("Gaussians") {
@@ -76,6 +83,11 @@ TEST_CASE("ConvolvedGaussian") {
     auto gc = g2d::ConvolvedGaussian(g1, g2);
     CHECK_EQ(&(gc.get_source()), &(*g1));
     CHECK_EQ(&(gc.get_kernel()), &(*g2));
+
+    g1->set_integral_value(5);
+    auto convolved = gc.make_convolution();
+    CHECK_EQ(convolved->get_integral_value(), 10);
+    CHECK_EQ(convolved->get_ellipse(), g2d::Ellipse(5, 10, 0));
 }
 
 TEST_CASE("ConvolvedGaussians") {

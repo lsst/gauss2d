@@ -57,9 +57,11 @@ def covar_to_ellipse(sigma_x_sq, sigma_y_sq, cov_xy, degrees=False):
     ...or equivalently:
     m = ((a+c) +/- sqrt((a-c)^2 + 4b^2))/2
 
-    Unfortunately, the latter simplification is not as well-behaved
-    in floating point math, leading to square roots of negative numbers when
-    one of a or c is very close to zero.
+    The first form can lead to square roots of negative numbers in floating
+    point math if the ellipse is nearly round. The second form is used here,
+    but only for the larger eigenvalue. The smaller one is the difference of
+    two nearly equal numbers if the ellipse is thin, so it is computed from
+    the determinant, which is the product of the eigenvalues.
 
     The values from this function should match those from
     `Ellipse.make_ellipse_major` to within rounding error, except in the
@@ -67,13 +69,11 @@ def covar_to_ellipse(sigma_x_sq, sigma_y_sq, cov_xy, degrees=False):
     here by default. This function mainly intended to be more convenient
     (and possibly faster) for array-like inputs.
     """
-    apc = sigma_x_sq + sigma_y_sq
-    x = apc/2
-    pm = np.sqrt(apc**2 - 4*(sigma_x_sq*sigma_y_sq - cov_xy**2))/2
-
-    r_major = x + pm
-    axrat = np.sqrt((x - pm)/r_major)
-    r_major = np.sqrt(r_major)
+    r_major_sq = (sigma_x_sq + sigma_y_sq + np.hypot(sigma_x_sq - sigma_y_sq, 2*cov_xy))/2
+    # Rounding can make the determinant of a very thin ellipse negative
+    determinant = np.clip(sigma_x_sq*sigma_y_sq - cov_xy**2, 0, None)
+    axrat = np.sqrt(determinant)/r_major_sq
+    r_major = np.sqrt(r_major_sq)
     angle = np.arctan2(2*cov_xy, sigma_x_sq - sigma_y_sq)/2
     return r_major, axrat, (np.degrees(angle) if degrees else angle)
 
